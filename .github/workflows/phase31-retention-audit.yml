@@ -1,0 +1,76 @@
+name: Phase31 exact-agent retention evidence and NMT trend audit (manual, no deploy)
+on:
+  workflow_dispatch:
+    inputs:
+      phase29_run_id:
+        description: 'Successful Phase29 run with staging review artifact'
+        required: true
+        type: string
+      phase30_run_id:
+        description: 'Successful Phase30 run with both raw Tomcat memory artifacts'
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-evidence-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate run IDs, successful source workflows, and artifact retention
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PHASE29_RUN_ID: ${{ inputs.phase29_run_id }}
+          PHASE30_RUN_ID: ${{ inputs.phase30_run_id }}
+        run: python3 scripts/phase31-run-preflight.py
+      - name: Get Phase29 human-review evidence
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.phase29_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          name: phase29-staging-review-report
+          path: results/phase31/in/phase29
+      - name: Get Phase30 review
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.phase30_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          name: phase30-classloader-review
+          path: results/phase31/in/phase30-review
+      - name: Get Tomcat9 NMT and histogram raw evidence
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.phase30_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          name: phase30-tomcat9-retention
+          path: results/phase31/in/tomcat9
+      - name: Get Tomcat10 NMT and histogram raw evidence
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.phase30_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          name: phase30-tomcat10-retention
+          path: results/phase31/in/tomcat10
+      - name: Validate Phase29 and Phase30 review chain against raw evidence
+        run: |
+          python3 scripts/phase31-retention-audit.py \
+            --phase29-review results/phase31/in/phase29/review.json \
+            --phase30-review results/phase31/in/phase30-review/review.json \
+            --tomcat9-dir results/phase31/in/tomcat9 \
+            --tomcat10-dir results/phase31/in/tomcat10 \
+            --out results/phase31/retention-audit.json
+      - name: Upload fail-closed Phase31 audit and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase31-retention-evidence-review
+          path: |
+            results/phase31/preflight.json
+            results/phase31/retention-audit.json
+          if-no-files-found: warn
+          retention-days: 30
