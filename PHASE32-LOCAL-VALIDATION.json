@@ -1,0 +1,40 @@
+{
+  "phase": 32,
+  "date": "2026-12-01",
+  "scope": "LOCAL_UNIT_AND_JVM_PROBE_ONLY",
+  "result": "LOCAL_PASS_GITHUB_UNVERIFIED",
+  "productionDeployment": "HOLD",
+  "testGroups": {
+    "phase29": 17,
+    "phase30": 26,
+    "phase31": 21,
+    "phase32": 24
+  },
+  "phase32JavaProbeSmoke": {
+    "status": "PASS",
+    "isolatedLoadersCreated": 4,
+    "loadersReclaimed": 4,
+    "remainingAfterGC": 0,
+    "java8ClassFileMajor": 52,
+    "hostJdk": "21"
+  },
+  "runtimeMetricsTest": {
+    "status": "PASS",
+    "source": "local jstat -gc JVM sample"
+  },
+  "workflowYaml": {
+    "status": "PARSED",
+    "jobs": [
+      "tomcat-sustained",
+      "review"
+    ]
+  },
+  "notValidated": [
+    "Phase32 GitHub Actions actual Tomcat9/Tomcat10",
+    "1h or 2h continuous workloads",
+    "30 or 60 WAR redeploys",
+    "commercial WAS",
+    "AIX",
+    "production deployment"
+  ]
+}

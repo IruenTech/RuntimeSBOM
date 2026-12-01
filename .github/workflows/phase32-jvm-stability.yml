@@ -1,0 +1,187 @@
+name: Phase32 exact-agent sustained Tomcat and weak-loader GC validation (manual, no deploy)
+on:
+  workflow_dispatch:
+    inputs:
+      phase26_run_id:
+        description: 'Successful Phase26 run containing the SAME official Agent used in Phase31'
+        required: true
+        type: string
+      phase31_run_id:
+        description: 'Successful Phase31 run containing phase31-retention-evidence-review'
+        required: true
+        type: string
+      duration_minutes:
+        description: 'Traffic minutes PER Tomcat: 15 quick, 60 long, 120 extended'
+        required: true
+        default: '60'
+        type: choice
+        options: ['15', '60', '120']
+      redeploy_cycles:
+        description: 'Full undeploy/redeploy cycles PER Tomcat'
+        required: true
+        default: '30'
+        type: choice
+        options: ['6', '30', '60']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tomcat-sustained:
+    strategy:
+      fail-fast: false
+      max-parallel: 1  # avoid concurrent Maven Central resolution / HTTP 429
+      matrix:
+        include:
+          - app: tomcat9
+            java: '11'
+            tomcat_version: '9.0.107'
+          - app: tomcat10
+            java: '17'
+            tomcat_version: '10.1.43'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate Phase26 and Phase31 workflow runs/artifacts
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PHASE26_RUN_ID: ${{ inputs.phase26_run_id }}
+          PHASE31_RUN_ID: ${{ inputs.phase31_run_id }}
+        run: python3 scripts/phase32-run-preflight.py
+      - name: Download exact Phase26 official JAR and audit
+        uses: actions/download-artifact@v4
+        with:
+          name: phase26-official-exact-binary
+          run-id: ${{ inputs.phase26_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: .
+      - name: Verify JAR SHA against Phase26 evidence
+        run: python3 scripts/phase29-bind-agent-proof.py --github-env "$GITHUB_ENV"
+      - name: Download successful Phase31 audit
+        uses: actions/download-artifact@v4
+        with:
+          name: phase31-retention-evidence-review
+          run-id: ${{ inputs.phase31_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: results/phase32/source/
+      - name: Require matching Phase31 Agent SHA and eligible source
+        run: |
+          python3 - <<'PY'
+          import json,os
+          data=json.load(open('results/phase32/source/retention-audit.json'))
+          assert data.get('phase')==31 and data.get('stagingReview')=='ELIGIBLE_FOR_HUMAN_REVIEW' and data.get('productionDeployment')=='HOLD' and not data.get('failures'), 'Phase31 did not pass'
+          assert data.get('agentSha256')==os.environ['RUNTIMESBOM_EXPECTED_SHA256'], 'Phase31/Phase26 official JAR SHA mismatch'
+          PY
+      - name: Install staging Tomcat (verified download)
+        env:
+          TOMCAT_VERSION: ${{ matrix.tomcat_version }}
+        run: sh scripts/phase22-install-tomcat.sh "$TOMCAT_VERSION" "$RUNNER_TEMP/phase32-tomcat"
+      - name: Probe Java8 bytecode, isolated classloader GC and ReferenceQueue smoke
+        run: python3 scripts/phase32-probe-smoke.py
+      - name: Continuous localhost HTTP traffic, WAR redeploy and WeakReference GC
+        env:
+          APP: ${{ matrix.app }}
+          MINUTES: ${{ inputs.duration_minutes }}
+          CYCLES: ${{ inputs.redeploy_cycles }}
+        run: |
+          python3 scripts/phase32-sustained-tomcat.py \
+            --app "$APP" \
+            --tomcat-home "$RUNNER_TEMP/phase32-tomcat" \
+            --cycles "$CYCLES" \
+            --duration-seconds "$((MINUTES * 60))" \
+            --rps 5
+      - name: Upload raw JVM reports even on error
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase32-${{ matrix.app }}-stability
+          path: |
+            results/phase32/tomcat/${{ matrix.app }}/retention.json
+            results/phase32/tomcat/${{ matrix.app }}/intermediate.json
+            results/phase32/tomcat/${{ matrix.app }}/nmt-*.txt
+            results/phase32/tomcat/${{ matrix.app }}/histogram-*.txt
+            results/phase32/tomcat/${{ matrix.app }}/probe-*.json
+            results/phase32/tomcat/${{ matrix.app }}/jstat-*.txt
+            results/phase32/tomcat/${{ matrix.app }}/tomcat-server.log
+            results/phase32/tomcat/${{ matrix.app }}/build.log
+            results/phase32/tomcat/${{ matrix.app }}/tomcat-sbom.json
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Upload preflight diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase32-${{ matrix.app }}-preflight
+          path: results/phase32/preflight.json
+          if-no-files-found: warn
+          retention-days: 30
+  review:
+    if: always()
+    needs: [tomcat-sustained]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify Phase26 and Phase31 source run IDs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PHASE26_RUN_ID: ${{ inputs.phase26_run_id }}
+          PHASE31_RUN_ID: ${{ inputs.phase31_run_id }}
+        run: python3 scripts/phase32-run-preflight.py
+      - name: Download official Phase26 JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: phase26-official-exact-binary
+          run-id: ${{ inputs.phase26_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: .
+      - name: Verify official Agent binary
+        run: python3 scripts/phase29-bind-agent-proof.py --github-env "$GITHUB_ENV"
+      - name: Download Phase31 source audit
+        uses: actions/download-artifact@v4
+        with:
+          name: phase31-retention-evidence-review
+          run-id: ${{ inputs.phase31_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: results/phase32/source/
+      - name: Download Phase32 raw Tomcat artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: phase32-tomcat*-stability
+          path: results/phase32/staged/
+        continue-on-error: true
+      - name: Independently audit raw JVM and WeakReference evidence
+        env:
+          MINUTES: ${{ inputs.duration_minutes }}
+          CYCLES: ${{ inputs.redeploy_cycles }}
+          UPSTREAM_RESULT: ${{ needs.tomcat-sustained.result }}
+        run: |
+          python3 scripts/phase32-review-gate.py \
+            --phase31-review results/phase32/source/retention-audit.json \
+            --input-root results/phase32/staged \
+            --expected-sha "$RUNTIMESBOM_EXPECTED_SHA256" \
+            --min-cycles "$CYCLES" \
+            --min-seconds "$((MINUTES * 60))" \
+            --upstream-result "$UPSTREAM_RESULT" \
+            --out results/phase32/review.json
+      - name: Upload Phase32 review (HOLD on failed evidence)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase32-stability-review
+          path: |
+            results/phase32/review.json
+            results/phase32/preflight.json
+          if-no-files-found: warn
+          retention-days: 30
