@@ -1,0 +1,17 @@
+{
+  "phase": 33,
+  "date": "2026-12-02",
+  "status": "LOCAL_TESTS_PASS_ONLY",
+  "unitTests": {"phase33": 18, "phase29to32Regression": 80, "total": 98},
+  "jvmSmoke": {
+    "jdk": 21,
+    "tool": "phase33-was-performance.sample_jvm + phase33-http-load.run_load",
+    "httpRequests": 45,
+    "httpErrors": 0,
+    "nmtAndJstat": "PASS",
+    "scope": "standalone Java HttpServer fixture, not Tomcat"
+  },
+  "actualTomcatQualification": "NOT_RUN",
+  "collector30MinuteOutage": "NOT_RUN",
+  "productionDeployment": "HOLD"
+}

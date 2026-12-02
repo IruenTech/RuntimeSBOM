@@ -1,0 +1,254 @@
+name: Phase33 official ASM Tomcat performance and Collector qualification (manual, no deploy)
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase26_run_id:
+        description: 'Successful Phase26 run with the exact Phase32 official Agent JAR'
+        required: true
+        type: string
+      phase32_run_id:
+        description: 'Successful Phase32 60-minute / 30-redeploy run containing phase32-stability-review'
+        required: true
+        type: string
+      profile:
+        description: 'smoke=short diagnostic(HOLD); qualification=paired performance + 30min outage; extended=+500RPS/60min outage'
+        type: choice
+        options: ['smoke', 'qualification', 'extended']
+        default: 'smoke'
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: phase33-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  tomcat-performance:
+    strategy:
+      fail-fast: false
+      max-parallel: 1  # limit Maven Central pressure and cross-job interference
+      matrix:
+        include:
+          - app: tomcat9
+            java: '11'
+            tomcat_version: '9.0.107'
+          - app: tomcat10
+            java: '17'
+            tomcat_version: '10.1.43'
+    runs-on: ubuntu-latest
+    timeout-minutes: 145
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate source workflow identity and artifact retention
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PHASE26_RUN_ID: ${{ inputs.phase26_run_id }}
+          PHASE32_RUN_ID: ${{ inputs.phase32_run_id }}
+        run: python3 scripts/phase33-run-preflight.py
+      - name: Download original Phase26 official shaded ASM JAR and proof
+        uses: actions/download-artifact@v4
+        with:
+          name: phase26-official-exact-binary
+          run-id: ${{ inputs.phase26_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: .
+      - name: Verify exact official JAR plus Phase26 build record
+        run: python3 scripts/phase29-bind-agent-proof.py --github-env "$GITHUB_ENV"
+      - name: Download Phase32 approved long-running evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: phase32-stability-review
+          run-id: ${{ inputs.phase32_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: results/phase33/source/
+      - name: Check Phase32 success and SAME exact Agent SHA-256
+        run: python3 scripts/phase33-verify-source.py --source results/phase33/source/review.json
+      - name: Install isolated Tomcat and verify official distribution
+        env:
+          TOMCAT_VERSION: ${{ matrix.tomcat_version }}
+        run: sh scripts/phase22-install-tomcat.sh "$TOMCAT_VERSION" "$RUNNER_TEMP/phase33-tomcat"
+      - name: Benchmark independent JVM baseline / loaded-only / ASM-traced
+        env:
+          APP: ${{ matrix.app }}
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          python3 scripts/phase33-was-performance.py \
+            --app "$APP" --tomcat-home "$RUNNER_TEMP/phase33-tomcat" \
+            --profile "$PROFILE"
+      - name: Preserve source/preflight diagnostics even on early failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase33-${{ matrix.app }}-preflight
+          path: |
+            results/phase33/preflight.json
+            results/phase33/source-verification.json
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Preserve raw HTTP/JVM/SBOM measurements even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase33-${{ matrix.app }}-performance
+          path: results/phase33/tomcat/${{ matrix.app }}/
+          if-no-files-found: warn
+          retention-days: 30
+  collector-reliability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate Phase26/Phase32 artifacts
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PHASE26_RUN_ID: ${{ inputs.phase26_run_id }}
+          PHASE32_RUN_ID: ${{ inputs.phase32_run_id }}
+        run: python3 scripts/phase33-run-preflight.py
+      - name: Download original Phase26 Agent JAR and proof
+        uses: actions/download-artifact@v4
+        with:
+          name: phase26-official-exact-binary
+          run-id: ${{ inputs.phase26_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: .
+      - name: Bind SHA-256 to verified binary
+        run: python3 scripts/phase29-bind-agent-proof.py --github-env "$GITHUB_ENV"
+      - name: Download approved Phase32 report
+        uses: actions/download-artifact@v4
+        with:
+          name: phase32-stability-review
+          run-id: ${{ inputs.phase32_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: results/phase33/source/
+      - name: Require successful 60m/30-cycle Phase32 source with matching SHA
+        run: python3 scripts/phase33-verify-source.py --source results/phase33/source/review.json
+      - name: Run real elapsed-time Collector outage / replay / restart test
+        env:
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          case "$PROFILE" in
+            smoke) SECONDS=2 ;;
+            qualification) SECONDS=1800 ;;
+            extended) SECONDS=3600 ;;
+            *) echo "Invalid profile" >&2; exit 2 ;;
+          esac
+          python3 scripts/phase33-collector-outage.py --outage-seconds "$SECONDS"
+      - name: Preserve Collector source/preflight diagnostics even on early failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase33-collector-preflight
+          path: |
+            results/phase33/preflight.json
+            results/phase33/source-verification.json
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Preserve outage evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase33-collector-reliability
+          path: results/phase33/collector/
+          if-no-files-found: warn
+          retention-days: 30
+  review:
+    if: always()
+    needs: [tomcat-performance, collector-reliability]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Audit Phase26/Phase32 source run IDs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PHASE26_RUN_ID: ${{ inputs.phase26_run_id }}
+          PHASE32_RUN_ID: ${{ inputs.phase32_run_id }}
+        run: python3 scripts/phase33-run-preflight.py
+      - name: Download official Phase26 Agent JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: phase26-official-exact-binary
+          run-id: ${{ inputs.phase26_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: .
+      - name: Bind SHA-256 from actual JAR and verified build/audit evidence
+        run: python3 scripts/phase29-bind-agent-proof.py --github-env "$GITHUB_ENV"
+      - name: Download successful Phase32 source review
+        uses: actions/download-artifact@v4
+        with:
+          name: phase32-stability-review
+          run-id: ${{ inputs.phase32_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: results/phase33/source/
+      - name: Download raw Phase33 job artifacts (missing artifacts cause HOLD)
+        uses: actions/download-artifact@v4
+        with:
+          pattern: phase33-*-performance
+          path: results/phase33/incoming/
+        continue-on-error: true
+      - name: Download reference Collector outage report
+        uses: actions/download-artifact@v4
+        with:
+          name: phase33-collector-reliability
+          path: results/phase33/incoming/phase33-collector-reliability/
+        continue-on-error: true
+      - name: Independently verify raw measurements and produce fail-closed verdict
+        env:
+          PROFILE: ${{ inputs.profile }}
+          PERF_JOB_RESULT: ${{ needs.tomcat-performance.result }}
+          OUTAGE_JOB_RESULT: ${{ needs.collector-reliability.result }}
+        run: |
+          if [ "$PERF_JOB_RESULT" = success ] && [ "$OUTAGE_JOB_RESULT" = success ]; then
+            UPSTREAM=success
+          else
+            UPSTREAM=failed
+          fi
+          python3 scripts/phase33-review-gate.py \
+            --phase32-review results/phase33/source/review.json \
+            --preflight results/phase33/preflight.json \
+            --input-root results/phase33/incoming \
+            --expected-sha "$RUNTIMESBOM_EXPECTED_SHA256" \
+            --profile "$PROFILE" --upstream-result "$UPSTREAM" \
+            --out results/phase33/review.json
+      - name: Record HOLD if a download or preflight step stopped review early
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path('results/phase33/review.json')
+          if not p.exists():
+              p.parent.mkdir(parents=True,exist_ok=True)
+              p.write_text(json.dumps({'phase':33,'stagingReview':'HOLD',
+                  'productionDeployment':'HOLD','failures':['REVIEW_STOPPED_BEFORE_FULL_AUDIT']},indent=2)+'\n')
+          PY
+      - name: Publish Phase33 verdict (never deploy)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase33-enterprise-review
+          path: |
+            results/phase33/review.json
+            results/phase33/preflight.json
+            results/phase33/source-verification.json
+          if-no-files-found: warn
+          retention-days: 30
