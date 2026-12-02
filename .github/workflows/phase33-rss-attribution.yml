@@ -1,0 +1,49 @@
+name: Phase33 RSS and NMT attribution diagnostics (manual, never deploy)
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase33_run_id:
+        description: 'Phase33 qualification run ID with the Tomcat9 performance and review artifacts'
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inspect-rss:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Download Tomcat9 qualification artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: phase33-tomcat9-performance
+          run-id: ${{ inputs.phase33_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: results/phase33/rss-input/tomcat9
+      - name: Download source qualification review
+        uses: actions/download-artifact@v4
+        with:
+          name: phase33-enterprise-review
+          run-id: ${{ inputs.phase33_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: results/phase33/rss-input/review
+      - name: Independently compare raw NMT committed categories and RSS
+        run: |
+          python3 scripts/phase33-rss-attribution.py \
+            --performance results/phase33/rss-input/tomcat9 \
+            --review results/phase33/rss-input/review \
+            --out results/phase33/rss-attribution.json
+      - name: Preserve diagnostic evidence regardless of result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase33-rss-nmt-attribution
+          path: results/phase33/rss-attribution.json
+          if-no-files-found: warn
+          retention-days: 30
