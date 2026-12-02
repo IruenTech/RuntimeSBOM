@@ -241,6 +241,14 @@ jobs:
               p.write_text(json.dumps({'phase':33,'stagingReview':'HOLD',
                   'productionDeployment':'HOLD','failures':['REVIEW_STOPPED_BEFORE_FULL_AUDIT']},indent=2)+'\n')
           PY
+      - name: Explain CPU-per-request overhead without relaxing qualification gate
+        if: always()
+        run: |
+          python3 scripts/phase33-cpu-triage.py \
+            --tomcat9 results/phase33/incoming/phase33-tomcat9-performance \
+            --tomcat10 results/phase33/incoming/phase33-tomcat10-performance \
+            --review results/phase33/review.json \
+            --out results/phase33/cpu-triage.json
       - name: Publish Phase33 verdict (never deploy)
         if: always()
         uses: actions/upload-artifact@v4
@@ -248,6 +256,7 @@ jobs:
           name: phase33-enterprise-review
           path: |
             results/phase33/review.json
+            results/phase33/cpu-triage.json
             results/phase33/preflight.json
             results/phase33/source-verification.json
           if-no-files-found: warn
