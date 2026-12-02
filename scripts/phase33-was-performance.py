@@ -21,6 +21,23 @@ ROOT = Path(__file__).resolve().parents[1]
 MODES = ('baseline', 'loaded-only', 'asm-traced')
 ALLOWED_SBOM_INTERVALS = (1, 30)
 
+# Phase34 diagnostic only; this is NOT enabled by ordinary Phase33 runs.
+FIXED_HEAP_PROFILE = 'fixed-256m-g1'
+FIXED_HEAP_FLAGS = '-Xms256m -Xmx256m -XX:+UseG1GC'
+
+
+def verify_fixed_heap_flags(text):
+    """Require effective JVM flags, not merely requested startup arguments."""
+    import re
+    expected = {'InitialHeapSize': 268435456, 'MaxHeapSize': 268435456}
+    for name, value in expected.items():
+        match = re.search(r'-XX:%s=(\d+)(?:\s|$)' % name, text)
+        if not match or int(match.group(1)) != value:
+            raise RuntimeError('Incorrect effective fixed heap flag: '+name)
+    if '-XX:+UseG1GC' not in text:
+        raise RuntimeError('Effective G1GC flag missing')
+    return True
+
 
 def agent_arguments(sbom, mode, interval_seconds):
     """Create an auditable sampling configuration, identical for both agent modes."""
@@ -100,16 +117,30 @@ def run_mode(app, archive, home, round_id, mode, opts, dependency_sha, folder):
     sbom = folder/'sbom.json'
     agent_opt = '' if mode == 'baseline' else ('-javaagent:%s=%s' % (
         p29.JAR, agent_arguments(sbom, mode, opts['sbomIntervalSeconds'])))
+    heap_profile = opts.get('jvmHeapProfile')
+    if heap_profile not in (None, FIXED_HEAP_PROFILE):
+        raise ValueError('Unsupported fixed heap profile')
+    heap_flags = (FIXED_HEAP_FLAGS + ' ') if heap_profile else ''
     env = dict(os.environ, CATALINA_HOME=str(home.resolve()), CATALINA_BASE=str(base),
-               CATALINA_OPTS='-XX:NativeMemoryTracking=summary ' + agent_opt,
+               CATALINA_OPTS='-XX:NativeMemoryTracking=summary ' + heap_flags + agent_opt,
                JAVA_TOOL_OPTIONS='')  # cannot inherit unrelated Java agents from runner
     output = {'round': round_id, 'mode': mode, 'windows': [], 'status': 'HOLD',
+              'jvmHeapProfile': heap_profile,
               'sbomIntervalSeconds': (None if mode == 'baseline' else opts['sbomIntervalSeconds'])}
     with (folder/'tomcat.log').open('wb') as handle:
         process = subprocess.Popen(['sh', str(home/'bin/catalina.sh'), 'run'], cwd=ROOT, env=env,
                                    stdout=handle, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             p29.phase14.until_ready(url, process, deadline_seconds=100)
+            if heap_profile:
+                actual = subprocess.run(['jcmd', str(process.pid), 'VM.flags'],
+                                        capture_output=True, text=True, timeout=20)
+                if actual.returncode:
+                    raise RuntimeError('jcmd VM.flags failed: '+actual.stderr[-500:])
+                verify_fixed_heap_flags(actual.stdout)
+                flags_file = folder/'jvm-flags.txt'
+                flags_file.write_text(actual.stdout, encoding='utf-8')
+                output['jvmFlagsSha256'] = hash_file(flags_file)
             warm = loadgen.run_load(url, opts['warmupRps'], opts['warmupSeconds'], opts['workers'])
             (folder/'warmup.json').write_text(json.dumps(warm, indent=2)+'\n', encoding='utf-8')
             if warm['errors'] or warm['generatorCompletionRatio'] < .95:
@@ -166,6 +197,7 @@ def run(app, home, options, out):
               'agentSha256':digest, 'dependencySha256':dependency,
               'scope':'isolated localhost staging Tomcat; separate JVM per mode and round',
               'profile':options['profile'], 'sbomIntervalSeconds':options['sbomIntervalSeconds'],
+              'jvmHeapProfile':options.get('jvmHeapProfile'),
               'options':options, 'runs':[], 'failures':[]}
     (out/'intermediate.json').write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')
     for repeat in range(1, options['rounds']+1):

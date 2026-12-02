@@ -1,0 +1,63 @@
+{
+  "stage": 34,
+  "originArtifact": "phase33-rss-nmt-attribution.zip",
+  "originFile": "rss-attribution.json",
+  "originFileSha256": "02606deb0be62e076a23f157b02c432e2bdc353508bd5a6876c447238d16b032",
+  "originalDiagnosticStatus": "COMPLETE",
+  "originalQualificationVerdict": "HOLD",
+  "originalFailures": [
+    "RSS_EXTRA_OVER_64MIB_R1_L200"
+  ],
+  "app": "tomcat9",
+  "profile": "qualification",
+  "sbomIntervalSeconds": 30,
+  "agentSha256": "f3bf7b98591e5838cbe52f70ef97e5b8184d021ba1297b1d35b4789067a466ed",
+  "samples": [
+    {
+      "round": 1,
+      "rps": 50,
+      "rssExtraKiB": 25788,
+      "rssExtraMiB": 25.184,
+      "rssLimitKiB": 65536,
+      "rssPass": true,
+      "nmtJavaHeapCommittedExtraKiB": 52224,
+      "nmtTotalCommittedExtraKiB": 56272,
+      "heapUsedExtraKiB": -20981.0
+    },
+    {
+      "round": 1,
+      "rps": 200,
+      "rssExtraKiB": 75052,
+      "rssExtraMiB": 73.293,
+      "rssLimitKiB": 65536,
+      "rssPass": false,
+      "nmtJavaHeapCommittedExtraKiB": 52224,
+      "nmtTotalCommittedExtraKiB": 56102,
+      "heapUsedExtraKiB": 16545.7
+    },
+    {
+      "round": 2,
+      "rps": 50,
+      "rssExtraKiB": 27868,
+      "rssExtraMiB": 27.215,
+      "rssLimitKiB": 65536,
+      "rssPass": true,
+      "nmtJavaHeapCommittedExtraKiB": 53248,
+      "nmtTotalCommittedExtraKiB": 57393,
+      "heapUsedExtraKiB": -13190.5
+    },
+    {
+      "round": 2,
+      "rps": 200,
+      "rssExtraKiB": 54852,
+      "rssExtraMiB": 53.566,
+      "rssLimitKiB": 65536,
+      "rssPass": true,
+      "nmtJavaHeapCommittedExtraKiB": 53248,
+      "nmtTotalCommittedExtraKiB": 57353,
+      "heapUsedExtraKiB": 29634.4
+    }
+  ],
+  "inference": "Memory difference may include committed heap and RSS residence variability; causal attribution not proven",
+  "productionDeployment": "HOLD"
+}

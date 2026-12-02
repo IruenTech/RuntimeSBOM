@@ -1,0 +1,152 @@
+name: Phase34 official-agent fixed-heap RSS isolation (diagnostic only, no deploy)
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase26_run_id:
+        description: 'Successful Phase26 run with exact official ASM Agent (must match Phase32 SHA)'
+        required: true
+        type: string
+      phase32_run_id:
+        description: 'Successful Phase32 60-minute / 30-cycle run with phase32-stability-review'
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: phase34-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  tomcat-fixed-heap:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - app: tomcat9
+            java: '11'
+            tomcat_version: '9.0.107'
+          - app: tomcat10
+            java: '17'
+            tomcat_version: '10.1.43'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check correct Phase26 and Phase32 workflow identity and artifacts
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PHASE26_RUN_ID: ${{ inputs.phase26_run_id }}
+          PHASE32_RUN_ID: ${{ inputs.phase32_run_id }}
+        run: python3 scripts/phase33-run-preflight.py
+      - name: Download exact official Phase26 Agent binary
+        uses: actions/download-artifact@v4
+        with:
+          name: phase26-official-exact-binary
+          run-id: ${{ inputs.phase26_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: .
+      - name: Bind SHA-256 using actual Agent JAR and original build proof
+        run: python3 scripts/phase29-bind-agent-proof.py --github-env "$GITHUB_ENV"
+      - name: Fetch approved 60-minute Phase32 evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: phase32-stability-review
+          run-id: ${{ inputs.phase32_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: results/phase34/source/
+      - name: Verify Phase32 approval for EXACT Agent SHA-256
+        run: python3 scripts/phase33-verify-source.py --source results/phase34/source/review.json
+      - name: Install isolated Tomcat
+        env:
+          TOMCAT_VERSION: ${{ matrix.tomcat_version }}
+        run: sh scripts/phase22-install-tomcat.sh "$TOMCAT_VERSION" "$RUNNER_TEMP/phase34-tomcat"
+      - name: Run 2 rounds of baseline / loaded-only / ASM with EXACT fixed 256MiB G1 heap
+        env:
+          APP: ${{ matrix.app }}
+        run: |
+          python3 scripts/phase34-fixed-heap.py \
+            --app "$APP" --tomcat-home "$RUNNER_TEMP/phase34-tomcat"
+      - name: Preserve raw JVM flags, NMT, jstat, HTTP and SBOM even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase34-${{ matrix.app }}-fixed-heap
+          path: results/phase34/${{ matrix.app }}/
+          retention-days: 21
+          if-no-files-found: warn
+  review:
+    if: always()
+    needs: [tomcat-fixed-heap]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Fetch exact original Agent SHA and Phase32 approval
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PHASE26_RUN_ID: ${{ inputs.phase26_run_id }}
+          PHASE32_RUN_ID: ${{ inputs.phase32_run_id }}
+        run: python3 scripts/phase33-run-preflight.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: phase26-official-exact-binary
+          run-id: ${{ inputs.phase26_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: .
+      - name: Bind SHA-256 to original JAR
+        run: python3 scripts/phase29-bind-agent-proof.py --github-env "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: phase32-stability-review
+          run-id: ${{ inputs.phase32_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: results/phase34/source/
+      - name: Retrieve both measurement artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: phase34-*-fixed-heap
+          path: results/phase34/incoming/
+      - name: Independently audit effective JVM flags, original NMT, HTTP and Phase33 SLOs
+        env:
+          TOMCAT_JOB_RESULT: ${{ needs.tomcat-fixed-heap.result }}
+        run: |
+          if [ "$TOMCAT_JOB_RESULT" = success ]; then UPSTREAM=success; else UPSTREAM=failed; fi
+          python3 scripts/phase34-heap-audit.py \
+            --incoming-root results/phase34/incoming/ \
+            --phase32-review results/phase34/source/review.json \
+            --expected-sha "$RUNTIMESBOM_EXPECTED_SHA256" \
+            --upstream-state "$UPSTREAM" \
+            --out results/phase34/review.json
+      - name: If early download fails, preserve explicit HOLD report
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path('results/phase34/review.json')
+          if not p.exists():
+              p.parent.mkdir(parents=True, exist_ok=True)
+              p.write_text(json.dumps({'phase':34,'diagnosticStatus':'HOLD','stagingReview':'HOLD',
+                  'productionDeployment':'HOLD','failures':['EARLY_JOB_OR_DOWNLOAD_FAILURE']},indent=2)+'\n')
+          PY
+      - name: Preserve diagnostic report even when qualification stays HOLD
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase34-controlled-heap-review
+          path: results/phase34/review.json
+          if-no-files-found: warn
+          retention-days: 21
