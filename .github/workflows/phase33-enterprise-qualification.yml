@@ -17,6 +17,12 @@ on:
         options: ['smoke', 'qualification', 'extended']
         default: 'smoke'
         required: true
+      sbom_interval_seconds:
+        description: 'CPU isolation: 1=original 1s SBOM snapshots; 30=reduced snapshot frequency; smoke always HOLD'
+        type: choice
+        options: ['1', '30']
+        default: '1'
+        required: true
 permissions:
   contents: read
   actions: read
@@ -80,10 +86,11 @@ jobs:
         env:
           APP: ${{ matrix.app }}
           PROFILE: ${{ inputs.profile }}
+          SBOM_INTERVAL_SECONDS: ${{ inputs.sbom_interval_seconds }}
         run: |
           python3 scripts/phase33-was-performance.py \
             --app "$APP" --tomcat-home "$RUNNER_TEMP/phase33-tomcat" \
-            --profile "$PROFILE"
+            --profile "$PROFILE" --sbom-interval-seconds "$SBOM_INTERVAL_SECONDS"
       - name: Preserve source/preflight diagnostics even on early failure
         if: always()
         uses: actions/upload-artifact@v4
@@ -214,6 +221,7 @@ jobs:
       - name: Independently verify raw measurements and produce fail-closed verdict
         env:
           PROFILE: ${{ inputs.profile }}
+          SBOM_INTERVAL_SECONDS: ${{ inputs.sbom_interval_seconds }}
           PERF_JOB_RESULT: ${{ needs.tomcat-performance.result }}
           OUTAGE_JOB_RESULT: ${{ needs.collector-reliability.result }}
         run: |
@@ -227,7 +235,7 @@ jobs:
             --preflight results/phase33/preflight.json \
             --input-root results/phase33/incoming \
             --expected-sha "$RUNTIMESBOM_EXPECTED_SHA256" \
-            --profile "$PROFILE" --upstream-result "$UPSTREAM" \
+            --profile "$PROFILE" --sbom-interval-seconds "$SBOM_INTERVAL_SECONDS" --upstream-result "$UPSTREAM" \
             --out results/phase33/review.json
       - name: Record HOLD if a download or preflight step stopped review early
         if: failure()

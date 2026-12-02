@@ -19,6 +19,19 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 MODES = ('baseline', 'loaded-only', 'asm-traced')
+ALLOWED_SBOM_INTERVALS = (1, 30)
+
+
+def agent_arguments(sbom, mode, interval_seconds):
+    """Create an auditable sampling configuration, identical for both agent modes."""
+    if interval_seconds not in ALLOWED_SBOM_INTERVALS:
+        raise ValueError('Unsupported SBOM interval: %r' % (interval_seconds,))
+    if mode not in MODES or mode == 'baseline':
+        raise ValueError('Agent arguments requested for non-agent mode')
+    args = 'output=%s,interval=%d,resourceProbe=true,sampleEvery=1' % (sbom, interval_seconds)
+    if mode == 'asm-traced':
+        args += ',engine=asm,tracePackages=org.apache.commons.lang3'
+    return args
 
 
 def load(name, filename):
@@ -85,14 +98,13 @@ def run_mode(app, archive, home, round_id, mode, opts, dependency_sha, folder):
     p29.phase14.prepare_tomcat(home, base, archive, port)
     url = 'http://127.0.0.1:%d/sbom-demo/health/sbom' % port
     sbom = folder/'sbom.json'
-    javaarg = 'output=%s,interval=1,resourceProbe=true,sampleEvery=1' % sbom
-    if mode == 'asm-traced':
-        javaarg += ',engine=asm,tracePackages=org.apache.commons.lang3'
-    agent_opt = '' if mode == 'baseline' else ('-javaagent:%s=%s' % (p29.JAR, javaarg))
+    agent_opt = '' if mode == 'baseline' else ('-javaagent:%s=%s' % (
+        p29.JAR, agent_arguments(sbom, mode, opts['sbomIntervalSeconds'])))
     env = dict(os.environ, CATALINA_HOME=str(home.resolve()), CATALINA_BASE=str(base),
                CATALINA_OPTS='-XX:NativeMemoryTracking=summary ' + agent_opt,
                JAVA_TOOL_OPTIONS='')  # cannot inherit unrelated Java agents from runner
-    output = {'round': round_id, 'mode': mode, 'windows': [], 'status': 'HOLD'}
+    output = {'round': round_id, 'mode': mode, 'windows': [], 'status': 'HOLD',
+              'sbomIntervalSeconds': (None if mode == 'baseline' else opts['sbomIntervalSeconds'])}
     with (folder/'tomcat.log').open('wb') as handle:
         process = subprocess.Popen(['sh', str(home/'bin/catalina.sh'), 'run'], cwd=ROOT, env=env,
                                    stdout=handle, stderr=subprocess.STDOUT, start_new_session=True)
@@ -153,7 +165,8 @@ def run(app, home, options, out):
     report = {'phase':33, 'app':app, 'status':'HOLD', 'productionDeployment':'HOLD',
               'agentSha256':digest, 'dependencySha256':dependency,
               'scope':'isolated localhost staging Tomcat; separate JVM per mode and round',
-              'profile':options['profile'], 'options':options, 'runs':[], 'failures':[]}
+              'profile':options['profile'], 'sbomIntervalSeconds':options['sbomIntervalSeconds'],
+              'options':options, 'runs':[], 'failures':[]}
     (out/'intermediate.json').write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')
     for repeat in range(1, options['rounds']+1):
         modes = list(MODES)
@@ -180,6 +193,8 @@ def main():
     ap.add_argument('--app', required=True, choices=('tomcat9','tomcat10'))
     ap.add_argument('--tomcat-home', required=True, type=Path)
     ap.add_argument('--profile', choices=('smoke','qualification','extended'), default='smoke')
+    ap.add_argument('--sbom-interval-seconds', type=int, choices=ALLOWED_SBOM_INTERVALS, default=1,
+                    help='A/B experiment: retain 1s baseline or use 30s SBOM snapshots')
     ap.add_argument('--out-root', type=Path, default=ROOT/'results/phase33/tomcat')
     args=ap.parse_args()
     profiles={
@@ -187,13 +202,14 @@ def main():
         'qualification': {'levels':[50,200], 'warmupRps':20, 'warmupSeconds':20, 'secondsPerLevel':60, 'rounds':2, 'workers':32},
         'extended': {'levels':[50,200,500], 'warmupRps':20, 'warmupSeconds':30, 'secondsPerLevel':120, 'rounds':2, 'workers':48},
     }
-    opts=dict(profiles[args.profile],profile=args.profile)
+    opts=dict(profiles[args.profile],profile=args.profile,sbomIntervalSeconds=args.sbom_interval_seconds)
     out=args.out_root/args.app
     out.mkdir(parents=True, exist_ok=True)
     try:
         report=run(args.app,args.tomcat_home.resolve(),opts,out)
     except Exception as exc:
-        report={'phase':33,'app':args.app,'profile':args.profile,'status':'HOLD',
+        report={'phase':33,'app':args.app,'profile':args.profile,
+                'sbomIntervalSeconds':args.sbom_interval_seconds, 'status':'HOLD',
                 'productionDeployment':'HOLD','failures':['RUN_EXCEPTION'],
                 'error':repr(exc)}
     (out/'performance.json').write_text(json.dumps(report, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')

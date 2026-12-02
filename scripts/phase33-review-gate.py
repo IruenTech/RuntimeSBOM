@@ -60,13 +60,15 @@ def verify_source(source,sha):
     return f
 
 
-def verify_performance(app,report,folder,sha,profile):
+def verify_performance(app,report,folder,sha,profile,expected_interval=1):
     errors=[];rows={};observed=[]
     expected=PROFILES[profile]
     if not isinstance(report,dict) or report.get('phase')!=33 or report.get('app')!=app or \
        report.get('status')!='PASS' or report.get('agentSha256')!=sha or \
        report.get('profile')!=profile or report.get('failures'):
         return {'status':'HOLD','failures':['PERFORMANCE_REPORT_INVALID']}
+    if report.get('sbomIntervalSeconds', 1) != expected_interval:
+        return {'status':'HOLD','failures':['SBOM_INTERVAL_CONFIG_MISMATCH']}
     runs=report.get('runs',[])
     if not isinstance(runs,list) or len(runs)!=expected['rounds']*len(MODES):
         return {'status':'HOLD','failures':['INCOMPLETE_PAIRED_RUNS']}
@@ -76,6 +78,10 @@ def verify_performance(app,report,folder,sha,profile):
         rnd,mode=run.get('round'),run.get('mode')
         if type(rnd) is not int or rnd<1 or rnd>expected['rounds'] or mode not in MODES:
             errors.append('INVALID_RUN_ID_OR_MODE');continue
+        if mode == 'baseline' and run.get('sbomIntervalSeconds') not in (None,):
+            errors.append('BASELINE_SHOULD_HAVE_NO_AGENT')
+        if mode != 'baseline' and run.get('sbomIntervalSeconds',1) != expected_interval:
+            errors.append('SBOM_INTERVAL_RUN_MISMATCH_'+mode)
         key=(rnd,mode)
         if key in rows:errors.append('DUPLICATE_RUN');continue
         foldername='run-%02d-%s'%(rnd,mode)
@@ -181,7 +187,7 @@ def verify_reliability(folder,sha,profile):
     return p33.audit_outage(upstream or {},info.get('elapsedSeconds'),sha,minimum)
 
 
-def evaluate(source,preflight,performance,dirs,reliability_dir,sha,profile,upstream):
+def evaluate(source,preflight,performance,dirs,reliability_dir,sha,profile,upstream,sbom_interval_seconds=1):
     failures=[];apps={}
     if not isinstance(preflight,dict) or preflight.get('phase')!=33 or preflight.get('status')!='PASS' or \
        preflight.get('failures') or len(preflight.get('checks',[]))!=2 or \
@@ -191,7 +197,7 @@ def evaluate(source,preflight,performance,dirs,reliability_dir,sha,profile,upstr
     if upstream!='success':failures.append('UPSTREAM_JOB_FAILED_OR_SKIPPED')
     for app in APPS:
         try:
-            result=verify_performance(app,performance.get(app),dirs[app],sha,profile)
+            result=verify_performance(app,performance.get(app),dirs[app],sha,profile,sbom_interval_seconds)
         except Exception as exc:
             result={'status':'HOLD','failures':['REVIEW_EXCEPTION_'+type(exc).__name__]}
         apps[app]=result
@@ -203,6 +209,7 @@ def evaluate(source,preflight,performance,dirs,reliability_dir,sha,profile,upstr
     if outage:failures+=outage
     if profile=='smoke':failures.append('SMOKE_ONLY_NOT_QUALIFICATION')
     return {'phase':33,'profile':profile,'agentSha256':sha,
+            'sbomIntervalSeconds':sbom_interval_seconds,
             'stagingReview':'ELIGIBLE_FOR_HUMAN_REVIEW' if not failures else 'HOLD',
             'productionDeployment':'HOLD','failures':failures,'apps':apps,
             'outageValidation': 'PASS' if not outage else 'HOLD',
@@ -219,6 +226,7 @@ def main():
     ap.add_argument('--input-root',type=Path,required=True)
     ap.add_argument('--expected-sha',required=True)
     ap.add_argument('--profile',choices=PROFILES,required=True)
+    ap.add_argument('--sbom-interval-seconds',type=int,choices=(1,30),default=1)
     ap.add_argument('--upstream-result',required=True)
     ap.add_argument('--out',type=Path,required=True)
     a=ap.parse_args()
@@ -227,7 +235,7 @@ def main():
     reliability=a.input_root/'phase33-collector-reliability'
     try:
         result=evaluate(read(a.phase32_review),read(a.preflight),reports,dirs,reliability,
-                        a.expected_sha,a.profile,a.upstream_result)
+                        a.expected_sha,a.profile,a.upstream_result,a.sbom_interval_seconds)
     except Exception as exc:
         result={'phase':33,'stagingReview':'HOLD','productionDeployment':'HOLD',
                 'failures':['REVIEW_EXCEPTION_'+type(exc).__name__]}
