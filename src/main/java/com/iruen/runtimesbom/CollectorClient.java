@@ -37,7 +37,7 @@ final class CollectorClient {
           c.setRequestMethod("POST");
           c.setDoOutput(true);
           c.setInstanceFollowRedirects(false);
-          c.setRequestProperty("Content-Type", "application/vnd.cyclonedx+json; version=1.6");
+          c.setRequestProperty("Content-Type", u.getPath().equals("/api/v1/runtime/events") ? "application/json" : "application/vnd.cyclonedx+json; version=1.6");
           c.setRequestProperty("X-RuntimeSBOM-Asset", assetId);
           if (deliveryId != null) c.setRequestProperty("X-RuntimeSBOM-Delivery-ID", deliveryId);
           String token = System.getenv(tokenEnv);
