@@ -75,8 +75,9 @@ def measured_profile(url, pid, target_rps, duration_seconds, max_inflight=256):
             inflight.append(f)
             next_slot += 1
             peak_rss = max(peak_rss, proc_rss_bytes(pid) or 0)
-    elapsed = time.monotonic() - start
+    # Include completion time for all accepted requests in throughput denominator.
     results = [f.result() for f in future_list]
+    elapsed = time.monotonic() - start
     latencies = [v for v, _ in results]
     successes = sum(1 for _, ok in results if ok)
     return {'targetRps': target_rps, 'durationSeconds': duration_seconds,
@@ -107,7 +108,8 @@ def perform(app, home, agent_jar, syft, out, outage_seconds=1800, profile_second
             q['profiles']['recovered200'] = measured_profile(url, child.pid, 200, profile_seconds)
     try:
         result = phase36.do_live(app, home, agent_jar, syft, out,
-                                 outage_seconds=0, qualification_hook=hook)
+                                 outage_seconds=0, qualification_hook=hook,
+                                 redeploy_wait_seconds=240)
     finally:
         review_path = out / 'review.json'
         if review_path.is_file():

@@ -117,7 +117,7 @@ def validate_response_security(base_url, digest):
     return results
 
 
-def do_live(app, home, agent_jar, syft, work, redeploy=True, outage_seconds=4, qualification_hook=None):
+def do_live(app, home, agent_jar, syft, work, redeploy=True, outage_seconds=4, qualification_hook=None, redeploy_wait_seconds=70):
     work.mkdir(parents=True, exist_ok=False)
     report = {'phase': 36, 'app': app, 'scope': 'localhost isolated Tomcat live WAS; nonproduction',
               'agentSha256': sha256_bytes(agent_jar.read_bytes()), 'status': 'HOLD',
@@ -229,8 +229,29 @@ def do_live(app, home, agent_jar, syft, work, redeploy=True, outage_seconds=4, q
                 phase14.until_ready(url, child, deadline_seconds=100)
                 for _ in range(20):
                     with urllib.request.urlopen(url, timeout=4) as response:response.read()
-                next_keys = eventually(lambda: set(r['originKey'] for r in evidence_for(artifact_rows(collector), expected)) - first_keys,
-                                       seconds=70)
+                # A 30-minute outage/load run can leave a large durable event backlog.
+                # Never silently waive classloader isolation: wait longer when explicitly
+                # requested by Phase37, and persist actionable diagnostics on failure.
+                def redeploy_evidence():
+                    rows = evidence_for(artifact_rows(collector), expected)
+                    return {r['originKey'] for r in rows} - first_keys
+
+                try:
+                    next_keys = eventually(redeploy_evidence, seconds=redeploy_wait_seconds)
+                except RuntimeError as exc:
+                    evidence_rows = evidence_for(artifact_rows(collector), expected)
+                    report['redeployDiagnostics'] = {
+                        'waitSeconds': redeploy_wait_seconds,
+                        'firstOriginKeys': sorted(first_keys),
+                        'observedOriginKeys': sorted({r['originKey'] for r in evidence_rows}),
+                        'newOriginKeys': sorted({r['originKey'] for r in evidence_rows} - first_keys),
+                        'artifactRowsForDigest': len(evidence_rows),
+                        'tomcatAlive': child.poll() is None,
+                        'spoolFiles': sorted(str(f.relative_to(spool)) for f in spool.rglob('*') if f.is_file())[:60]
+                            if spool.exists() else [],
+                    }
+                    raise RuntimeError('Redeploy classloader evidence missing after %ss; '
+                                       'see review.json redeployDiagnostics and tomcat.log' % redeploy_wait_seconds) from exc
                 report['newRedeployOriginKeys'] = sorted(next_keys)
                 must(not worker.run_once(store, syft)['scanned'], 'Redeploy of unchanged bytes caused rescan')
                 report['checks']['newClassloaderOnRedeploy'] = 'PASS'
