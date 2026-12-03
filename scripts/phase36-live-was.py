@@ -117,7 +117,7 @@ def validate_response_security(base_url, digest):
     return results
 
 
-def do_live(app, home, agent_jar, syft, work, redeploy=True, outage_seconds=4):
+def do_live(app, home, agent_jar, syft, work, redeploy=True, outage_seconds=4, qualification_hook=None):
     work.mkdir(parents=True, exist_ok=False)
     report = {'phase': 36, 'app': app, 'scope': 'localhost isolated Tomcat live WAS; nonproduction',
               'agentSha256': sha256_bytes(agent_jar.read_bytes()), 'status': 'HOLD',
@@ -160,6 +160,8 @@ def do_live(app, home, agent_jar, syft, work, redeploy=True, outage_seconds=4):
             eventually(lambda: spool.is_dir() and any(f.is_file() for f in spool.iterdir()), seconds=20)
             time.sleep(outage_seconds)
             report['checks']['outageSpoolPersisted'] = 'PASS'
+            if qualification_hook is not None:
+                qualification_hook('outage', url, child, report)
             must(not no_sbom.exists(), 'Agent incorrectly generated a local CycloneDX file in event mode')
             report['checks']['agentNoLocalSbom'] = 'PASS'
             collector = server.Server(('127.0.0.1', collector_port), server.Handler, store,
@@ -169,6 +171,8 @@ def do_live(app, home, agent_jar, syft, work, redeploy=True, outage_seconds=4):
             # Agent initial queue drain may be up to 5s later.
             selected = eventually(lambda: evidence_for(artifact_rows(collector), expected), seconds=75)
             report['checks']['artifactEventDeliveredAfterOutage'] = 'PASS'
+            if qualification_hook is not None:
+                qualification_hook('recovered', url, child, report)
             report['checks']['methodExecutedEvidence'] = 'PASS'
             report['matchedOriginKeys'] = sorted({item['originKey'] for item in selected})
             before = method_rows(collector)

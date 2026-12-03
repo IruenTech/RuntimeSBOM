@@ -1,0 +1,16 @@
+{
+  "phase": 36,
+  "kind": "local-code-validation",
+  "testedAt": "2026-12-03",
+  "phase36ContractTests": 8,
+  "phase35EventTests": 12,
+  "collectorServerTests": 4,
+  "phase35PatcherTests": 4,
+  "totalPythonTestsPassed": 28,
+  "phase35Java8EventSmoke": "PASS",
+  "githubActionsYaml": "PARSE_PASS",
+  "singleCandidateArtifact": "CONFIGURED",
+  "realTomcat9Syft": "NOT_RUN_HERE",
+  "realTomcat10Syft": "NOT_RUN_HERE",
+  "productionDeployment": "HOLD"
+}
