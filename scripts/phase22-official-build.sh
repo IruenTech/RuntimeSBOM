@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 OUT=results/phase22
-JAR=target/runtime-sbom-agent-1.0.0-rc16.jar
+JAR=target/runtime-sbom-agent-1.0.0-phase35-SNAPSHOT.jar
 mkdir -p "$OUT"
 if ! command -v mvn >/dev/null 2>&1; then
   printf '%s\n' 'HOLD: Maven not installed, official Agent was NOT built' >&2
