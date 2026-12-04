@@ -3,6 +3,7 @@
 Python 3.8+. Development/reference service; deploy behind TLS reverse proxy and access controls.
 """
 import argparse
+import phase35_events
 import hashlib
 import hmac
 import json
@@ -42,6 +43,7 @@ def db_connect(path):
         updated_at TEXT NOT NULL, PRIMARY KEY(tenant,purl,vuln_id))''')
     conn.execute('CREATE INDEX IF NOT EXISTS ix_finding_purl ON findings(tenant,purl)')
     conn.commit()
+    phase35_events.initialize(conn)
     return conn
 
 
@@ -197,6 +199,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = urlsplit(self.path).path
+        if route == '/api/v1/runtime/events':
+            return self.runtime_events()
         if route == '/api/v1/findings/import':
             return self.import_findings()
         if route != '/api/v1/sbom':
@@ -250,6 +254,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(500, {'error': 'storage_failure'})
         return self.respond(201, {'snapshotId': snapshot_id, 'asset': asset, 'sha256': sha,
             'components': len(doc['components']), 'deliveryId': delivery_id, 'duplicate': False})
+
+    def runtime_events(self):
+        tenant = self.tenant()
+        if tenant is None: return
+        asset = self.headers.get('X-RuntimeSBOM-Asset', 'default')
+        if not ASSET_RE.fullmatch(asset): return self.respond(400, {'error':'invalid_asset'})
+        delivery = self.headers.get('X-RuntimeSBOM-Delivery-ID', '')
+        if not DELIVERY_RE.fullmatch(delivery): return self.respond(400, {'error':'delivery_id_required'})
+        if self.headers.get('Content-Type','').split(';')[0].strip() != 'application/json':
+            return self.respond(415, {'error':'expected_application_json'})
+        try: size = int(self.headers.get('Content-Length', '-1'))
+        except ValueError: return self.respond(411, {'error':'content_length_required'})
+        if not 2 <= size <= MAX_BYTES: return self.respond(413, {'error':'payload_limit'})
+        raw = self.rfile.read(size)
+        with self.server.lock:
+            try: code, response = phase35_events.ingest(self.server.conn, tenant, asset, delivery, raw)
+            except Exception: return self.respond(500, {'error':'storage_failure'})
+        return self.respond(code, response)
 
     def import_findings(self):
         tenant = self.tenant()
@@ -318,6 +340,22 @@ class Handler(BaseHTTPRequestHandler):
         if not ASSET_RE.fullmatch(asset):
             return self.respond(400, {'error': 'invalid_asset'})
         with self.server.lock:
+            if parsed.path == '/api/v1/runtime/assets':
+                return self.respond(200, phase35_events.asset_status(self.server.conn,tenant,asset))
+            if parsed.path == '/api/v1/runtime/evidence':
+                return self.respond(200, phase35_events.evidence(self.server.conn,tenant,asset))
+            if parsed.path == '/api/v1/runtime/sbom':
+                digest=(params.get('sha256') or [''])[0]
+                if not phase35_events.SHA.fullmatch(digest): return self.respond(400, {'error':'invalid_sha256'})
+                row=phase35_events.permitted_sbom(self.server.conn,tenant,asset,digest)
+                if row is None: return self.respond(404, {'error':'sbom_not_found_or_not_authorized'})
+                location=Path(row[0])
+                try:
+                    raw=location.read_bytes()
+                    if len(raw)>MAX_BYTES or hashlib.sha256(raw).hexdigest()!=row[1]:
+                        return self.respond(503, {'error':'sbom_integrity_failure'})
+                    return self.respond(200,json.loads(raw))
+                except (OSError, ValueError): return self.respond(503, {'error':'sbom_unavailable'})
             if parsed.path == '/api/v1/dashboard':
                 data=inventory(self.server.conn,tenant)
                 return self.respond(200, {'assets':data['assets'],'componentCount':data['componentCount'],

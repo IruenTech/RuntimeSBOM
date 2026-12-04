@@ -61,6 +61,10 @@ public final class RuntimeSbomAgent {
   static volatile String output="runtime-sbom.json";
   static volatile String[] tracedPackages=new String[0];
   static volatile int interval=30;
+  static volatile String pipeline="events"; // Phase35 default; use pipeline=legacy for pre-35 behavior
+  static volatile int eventFlushSeconds=5;
+  static volatile String deploymentId="default";
+  static volatile RuntimeEventReporter eventReporter;
   static volatile int maxEvents=50000;
   // Safe defaults: profiling is opt-in and constrained to a bounded surface.
   static volatile int sampleEvery=1, maxTransformedClasses=10000, maxTransformErrors=100;
@@ -100,6 +104,9 @@ public final class RuntimeSbomAgent {
       int eq=s.indexOf('=');if(eq<1)continue;String key=s.substring(0,eq).trim(),value=s.substring(eq+1).trim();
       if("output".equals(key)&&!value.isEmpty())output=value;
       if("interval".equals(key))try{interval=Math.max(0,Integer.parseInt(value));}catch(NumberFormatException ignored){}
+      if("pipeline".equals(key) && ("events".equals(value)||"legacy".equals(value)))pipeline=value;
+      if("deploymentId".equals(key) && value.matches("[a-zA-Z0-9._:-]{1,128}"))deploymentId=value;
+      if("eventFlushSeconds".equals(key))try{eventFlushSeconds=Math.max(1,Math.min(300,Integer.parseInt(value)));}catch(NumberFormatException ignored){}
       if("resourceProbe".equals(key))resourceProbe=Boolean.parseBoolean(value);
       if("engine".equals(key))engine=value;
       if("collectorUrl".equals(key))collectorUrl=value;
@@ -120,8 +127,10 @@ public final class RuntimeSbomAgent {
         if(!value.isEmpty())tracedPackages=value.replace('.','/').split(";");
       }
     }
+    if("events".equals(pipeline) && collectorUrl.isEmpty())
+      System.err.println("[RuntimeSBOM] events pipeline needs collectorUrl; no event spool available");
     if(!collectorUrl.isEmpty()){
-      try{deliveryQueue=new DurableDeliveryQueue(new File(queueDir.isEmpty()?output+".spool":queueDir),maxQueueFiles,maxQueueBytes);}
+      try{deliveryQueue=new DurableDeliveryQueue(new File(queueDir.isEmpty()?("events".equals(pipeline)?"runtime-sbom-events.spool":output+".spool"):queueDir),maxQueueFiles,maxQueueBytes);}
       catch(IOException ex){System.err.println("[RuntimeSBOM] durable queue disabled: "+ex.getMessage());}
     }
     // Create a strictly bounded slot table once, before any transformer can register events.
@@ -168,17 +177,26 @@ public final class RuntimeSbomAgent {
         o.preloaded.incrementAndGet();
       }catch(Throwable ignored){}
     }}catch(Throwable ignored){}
-    Runtime.getRuntime().addShutdownHook(new Thread(new Runnable(){public void run(){write();drainDeliveryQueue(true);}},"runtime-sbom-shutdown"));
+    if("events".equals(pipeline)){
+      eventReporter=new RuntimeEventReporter(assetId,deploymentId,deliveryQueue);
+      Runtime.getRuntime().addShutdownHook(new Thread(new Runnable(){public void run(){eventReporter.flush();drainDeliveryQueue(true);}},"runtime-sbom-shutdown"));
+      ScheduledExecutorService events=Executors.newSingleThreadScheduledExecutor(new ThreadFactory(){
+        public Thread newThread(Runnable r){Thread t=new Thread(r,"runtime-sbom-event-worker");t.setDaemon(true);return t;}
+      });
+      events.scheduleWithFixedDelay(new Runnable(){public void run(){eventReporter.flush();}},0,eventFlushSeconds,TimeUnit.SECONDS);
+    }else{
+      Runtime.getRuntime().addShutdownHook(new Thread(new Runnable(){public void run(){write();drainDeliveryQueue(true);}},"runtime-sbom-shutdown"));
+    }
     if(deliveryQueue!=null){
       ScheduledExecutorService sender=Executors.newSingleThreadScheduledExecutor(new ThreadFactory(){
         public Thread newThread(Runnable r){Thread t=new Thread(r,"runtime-sbom-delivery");t.setDaemon(true);return t;}
       });
       sender.scheduleWithFixedDelay(new Runnable(){public void run(){drainDeliveryQueue();}},0,queueDrainInterval,TimeUnit.SECONDS);
     }
-    if(interval>0){ScheduledExecutorService ex=Executors.newSingleThreadScheduledExecutor(new ThreadFactory(){public Thread newThread(Runnable r){Thread t=new Thread(r,"runtime-sbom-snapshot");t.setDaemon(true);return t;}});
+    if("legacy".equals(pipeline) && interval>0){ScheduledExecutorService ex=Executors.newSingleThreadScheduledExecutor(new ThreadFactory(){public Thread newThread(Runnable r){Thread t=new Thread(r,"runtime-sbom-snapshot");t.setDaemon(true);return t;}});
       ex.scheduleAtFixedRate(new Runnable(){public void run(){write();}},interval,interval,TimeUnit.SECONDS);
     }
-    System.err.println("[RuntimeSBOM] Phase23 ASM configured, methodTrace="+trackMethods+", output="+output);
+    System.err.println("[RuntimeSBOM] Phase35 pipeline="+pipeline+", methodTrace="+trackMethods+", output="+output);
   }
   static void drainDeliveryQueue(){drainDeliveryQueue(false);}
   static void drainDeliveryQueue(boolean shutdown){

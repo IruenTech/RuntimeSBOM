@@ -1,0 +1,50 @@
+name: Phase38 SBOM quality evidence review (no deploy)
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase37_run_id:
+        description: 'Successful or failed Phase37 workflow run ID with tomcat9/10 artifacts'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  quality-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run local contract tests
+        run: python -m unittest discover -s tests -p 'test_phase38_quality.py' -v
+      - name: Download exact Phase37 run artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.phase37_run_id }}
+        run: |
+          case "$RUN_ID" in *[!0-9]*|'') echo 'Invalid numeric run ID' >&2; exit 1;; esac
+          mkdir -p results/phase38/input/tomcat9 results/phase38/input/tomcat10
+          gh run download "$RUN_ID" --name phase37-tomcat9-live --dir results/phase38/input/tomcat9
+          gh run download "$RUN_ID" --name phase37-tomcat10-live --dir results/phase38/input/tomcat10
+          (cd results/phase38/input/tomcat9 && zip -q -r ../../tomcat9-live.zip .)
+          (cd results/phase38/input/tomcat10 && zip -q -r ../../tomcat10-live.zip .)
+      - name: Evaluate provenance and component identity without destructive normalization
+        run: |
+          python scripts/phase38-quality.py \
+            --tomcat9 results/phase38/tomcat9-live.zip \
+            --tomcat10 results/phase38/tomcat10-live.zip \
+            --out results/phase38/final/quality-review.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase38-sbom-quality-review
+          path: results/phase38/final/
+          if-no-files-found: warn
+          retention-days: 30

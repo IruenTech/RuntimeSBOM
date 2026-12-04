@@ -1,0 +1,26 @@
+{
+  "phase": "Phase35",
+  "architecture": "Agent evidence events + server-side Syft content-addressed scanning",
+  "localValidation": {
+    "collectorPythonTests": 26,
+    "collectorSkipped": 2,
+    "patcherPythonTests": 4,
+    "javaBytecodeTarget": "Java 8",
+    "javaEventSmoke": "PASS",
+    "eventBatchesObserved": 3,
+    "patchApplyFromPhase29Snapshot": "PASS",
+    "patchRepeatedIdempotence": "PASS",
+    "realSyftBinary": "NOT_AVAILABLE_IN_LOCAL_CONTAINER; GITHUB_ACTIONS_JOB_PROVIDED",
+    "mavenShadedAsmBuild": "NOT_RUN_LOCALLY; GITHUB_ACTIONS_JOB_PROVIDED",
+    "realTomcatPerformance": "NOT_RUN",
+    "productionDeployment": "HOLD"
+  },
+  "limitations": [
+    "Actual Syft scan not executed in the local environment",
+    "No deployment-level merged CycloneDX in this iteration",
+    "Live Tomcat 9/10, Spring Boot 2/3, Java 8 and cloud performance not verified",
+    "SHA256, source and loader evidence depend on JVM and observed code-source fidelity",
+    "Same-size/same-mtime in-place overwrite may not trigger new origin revision",
+    "No automatic file exfiltration from production JVM"
+  ]
+}

@@ -1,0 +1,5 @@
+313dc747dbbe50f5cd48c06cd6cf4175a81e4168377396d61b0fe712ed7fce28  .github/workflows/phase36-live-event-syft.yml
+152a2e233fe4bd0da4aed64cf84d926a106e9b219fe12089508b80639fe5e72d  scripts/phase36-live-was.py
+ae2e4a4038edb6b35b0c059cad0b0a8101d8c13c6a8609767c2f538e7ff796bf  scripts/phase36-review.py
+a78c11df4ff1687ba84101760ee597bbb908da93e2a5787f1e0901ffc835d5ff  tests/test_phase36_contract.py
+99325eb2b5b8fc49db6f4a22cd14260119f23a60805b49689e22e891e5c3191e  README-PHASE36-KO.md

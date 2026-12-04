@@ -1,0 +1,135 @@
+name: Phase37 enterprise outage and load qualification (no deploy)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/phase37-*'
+      - 'scripts/phase36-live-was.py'
+      - 'tests/test_phase37_contract.py'
+      - 'README-PHASE36-KO.md'
+      - '.github/workflows/phase37-enterprise-qualification.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  candidate-agent:
+    name: Build one immutable Phase35 candidate Agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+          cache: maven
+      - name: Build official ASM-shaded candidate exactly once
+        run: |
+          mvn -B -ntp -DskipTests package
+          cd target
+          sha256sum runtime-sbom-agent-1.0.0-phase35-SNAPSHOT.jar > phase37-agent.sha256
+          sha256sum -c phase37-agent.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase37-agent-candidate
+          path: |
+            target/runtime-sbom-agent-1.0.0-phase35-SNAPSHOT.jar
+            target/phase37-agent.sha256
+          retention-days: 14
+          if-no-files-found: error
+  live-was:
+    name: ${{ matrix.app }} on JDK ${{ matrix.java }}
+    needs: [candidate-agent]
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: tomcat9
+            java: '11'
+            tomcat: '9.0.107'
+          - app: tomcat10
+            java: '17'
+            tomcat: '10.1.43'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Download identical candidate Agent (not rebuilt per WAS)
+        uses: actions/download-artifact@v4
+        with:
+          name: phase37-agent-candidate
+          path: target
+      - name: Verify exact candidate binary SHA-256
+        run: cd target && sha256sum -c phase37-agent.sha256
+      - name: Run offline Phase35 and Phase37 contract tests
+        run: |
+          python -m unittest discover -s collector/tests -p 'test_phase35_events.py' -v
+          python -m unittest discover -s tests -p 'test_phase37_contract.py' -v
+      - name: Install SHA-512 checked isolated Tomcat fixture (staging only)
+        run: sh scripts/phase22-install-tomcat.sh '${{ matrix.tomcat }}' '${{ runner.temp }}/tomcat-phase37'
+      - name: Install actual Syft executable
+        id: syft
+        uses: anchore/sbom-action/download-syft@v0
+      - name: Run live Tomcat → Agent → durable queue → Collector → actual Syft
+        run: |
+          "${{ steps.syft.outputs.cmd }}" version
+          python scripts/phase37-live-was.py \
+            --app '${{ matrix.app }}' \
+            --tomcat-home '${{ runner.temp }}/tomcat-phase37' \
+            --agent-jar "$(pwd)/target/runtime-sbom-agent-1.0.0-phase35-SNAPSHOT.jar" \
+            --syft '${{ steps.syft.outputs.cmd }}' \
+            --out 'results/phase37/${{ matrix.app }}' \
+            --outage-seconds 1800 --profile-seconds 30
+      - name: Upload live evidence, including failures
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase37-${{ matrix.app }}-live
+          path: results/phase37/${{ matrix.app }}/
+          retention-days: 14
+          if-no-files-found: warn
+  review:
+    name: Phase37 fail-closed diagnostic gate (never deploy)
+    if: always()
+    needs: [live-was]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Download both independent WAS reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: phase37-*-live
+          path: results/phase37/incoming
+      - name: Arrange reports, run fail-closed review
+        run: |
+          mkdir -p results/phase37/reports/tomcat9 results/phase37/reports/tomcat10
+          for app in tomcat9 tomcat10; do
+            src="results/phase37/incoming/phase37-${app}-live/review.json"
+            if [ -f "$src" ]; then cp "$src" "results/phase37/reports/${app}/review.json"; fi
+          done
+          python -m unittest discover -s tests -p 'test_phase37_contract.py' -v
+          python scripts/phase37-review.py \
+            --reports-root results/phase37/reports \
+            --out results/phase37/final/review.json
+      - name: Upload audit report even if HOLD
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase37-live-security-review
+          path: results/phase37/final/
+          retention-days: 30
+          if-no-files-found: warn
