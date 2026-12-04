@@ -1,0 +1,50 @@
+name: Phase39 Maven identity normalization (no deploy)
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase37_run_id:
+        description: 'Phase37 GitHub Actions run ID containing both live archives'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  normalize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Phase39 contract tests
+        run: python -m unittest discover -s tests -p 'test_phase39_normalize.py' -v
+      - name: Fetch exact Phase37 test evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.phase37_run_id }}
+        run: |
+          case "$RUN_ID" in *[!0-9]*|'') echo 'Invalid numeric run ID' >&2; exit 1;; esac
+          mkdir -p results/phase39/input/tomcat9 results/phase39/input/tomcat10
+          gh run download "$RUN_ID" --name phase37-tomcat9-live --dir results/phase39/input/tomcat9
+          gh run download "$RUN_ID" --name phase37-tomcat10-live --dir results/phase39/input/tomcat10
+          (cd results/phase39/input/tomcat9 && zip -q -r ../../tomcat9-live.zip .)
+          (cd results/phase39/input/tomcat10 && zip -q -r ../../tomcat10-live.zip .)
+      - name: Corroborate Maven identity and write normalized CycloneDX
+        run: |
+          python scripts/phase39-normalize.py \
+            --tomcat9 results/phase39/tomcat9-live.zip \
+            --tomcat10 results/phase39/tomcat10-live.zip \
+            --out results/phase39/final
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase39-identity-normalization-review
+          path: results/phase39/final/
+          if-no-files-found: warn
+          retention-days: 30
